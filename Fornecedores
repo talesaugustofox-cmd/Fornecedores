@@ -1,0 +1,98 @@
+import streamlit as st
+import pandas as pd
+import sqlite3
+from datetime import datetime, date
+import plotly.express as px
+
+# Configuração
+st.set_page_config(page_title="Gestão de Fornecedores", layout="wide")
+
+# Banco de dados simples
+conn = sqlite3.connect('fornecedores_v2.db', check_same_thread=False)
+c = conn.cursor()
+c.execute('''CREATE TABLE IF NOT EXISTS fornecedores
+             (id INTEGER PRIMARY KEY, nome TEXT, cnpj TEXT, risco TEXT, vencimento DATE, status_homologacao TEXT)''')
+conn.commit()
+
+# --- LOGIN ---
+if 'auth' not in st.session_state:
+    st.session_state.auth = False
+
+if not st.session_state.auth:
+    st.title("Acesso ao Sistema")
+    user = st.text_input("Usuário")
+    senha = st.text_input("Senha", type="password")
+    if st.button("Entrar"):
+        if user == "admin" and senha == "admin123": # Altere sua senha aqui
+            st.session_state.auth = True
+            st.rerun()
+        else:
+            st.error("Usuário ou senha incorretos")
+    st.stop()
+
+# --- MENU ---
+menu = ["Dashboard", "Cadastrar Fornecedor", "Lista e Exportação", "Documentos"]
+choice = st.sidebar.selectbox("Menu Principal", menu)
+
+if choice == "Dashboard":
+    st.title("📊 Dashboards de Fornecedores")
+    df = pd.read_sql_query("SELECT * FROM fornecedores", conn)
+    
+    if not df.empty:
+        df['vencimento'] = pd.to_datetime(df['vencimento']).dt.date
+        hoje = date.today()
+        
+        # Lógica de Status
+        def calcular_status(venc):
+            prazo = (venc - hoje).days
+            if prazo < 0: return "Vencido"
+            if prazo <= 30: return "A Vencer"
+            return "OK"
+        
+        df['status_doc'] = df['vencimento'].apply(calcular_status)
+        
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Total de Fornecedores", len(df))
+        col2.metric("Documentos Vencidos", len(df[df['status_doc'] == "Vencido"]))
+        col3.metric("Risco Alto", len(df[df['risco'] == "Alto"]))
+
+        fig = px.pie(df, names='status_doc', title="Situação Documental", color='status_doc',
+                    color_discrete_map={'Vencido':'red', 'A Vencer':'orange', 'OK':'green'})
+        st.plotly_chart(fig)
+    else:
+        st.info("Nenhum fornecedor cadastrado ainda.")
+
+elif choice == "Cadastrar Fornecedor":
+    st.title("📝 Cadastro e Homologação")
+    with st.form("cadastro"):
+        nome = st.text_input("Nome/Razão Social")
+        cnpj = st.text_input("CNPJ")
+        risco = st.selectbox("Avaliação de Risco", ["Baixo", "Médio", "Alto"])
+        venc = st.date_input("Vencimento de Documentos/Certidões")
+        status_h = st.selectbox("Status de Homologação", ["Pendente", "Homologado", "Reprovado"])
+        
+        if st.form_submit_button("Salvar Fornecedor"):
+            c.execute("INSERT INTO fornecedores (nome, cnpj, risco, vencimento, status_homologacao) VALUES (?,?,?,?,?)",
+                      (nome, cnpj, risco, venc, status_h))
+            conn.commit()
+            st.success("Fornecedor salvo com sucesso!")
+
+elif choice == "Lista e Exportação":
+    st.title("📋 Base de Fornecedores")
+    df = pd.read_sql_query("SELECT * FROM fornecedores", conn)
+    st.dataframe(df)
+    
+    # Exportar Excel
+    if not df.empty:
+        df.to_excel("fornecedores.xlsx", index=False)
+        with open("fornecedores.xlsx", "rb") as f:
+            st.download_button("📥 Baixar Planilha Excel", f, file_name="relatorio_fornecedores.xlsx")
+
+elif choice == "Documentos":
+    st.title("📂 Controle de Documentos")
+    df = pd.read_sql_query("SELECT nome, vencimento FROM fornecedores", conn)
+    if not df.empty:
+        df['vencimento'] = pd.to_datetime(df['vencimento']).dt.date
+        hoje = date.today()
+        df['Status'] = df['vencimento'].apply(lambda x: "🔴 VENCIDO" if x < hoje else ("🟡 A VENCER" if (x-hoje).days <= 30 else "🟢 OK"))
+        st.table(df)
